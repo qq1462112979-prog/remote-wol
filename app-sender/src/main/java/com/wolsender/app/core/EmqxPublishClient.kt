@@ -26,19 +26,21 @@ object EmqxPublishClient {
     private const val READ_TIMEOUT_MS = 10_000
 
     sealed class PublishResult {
+        abstract val mode: ConnectionMode
+
         data class Success(
             val httpCode: Int,
             val friendlyMessage: String,
             val ts: Long,
             val nonce: String,
-            val mode: ConnectionMode
+            override val mode: ConnectionMode
         ) : PublishResult()
 
         data class Failure(
             val friendlyMessage: String,
             val detail: String? = null,
             val httpCode: Int? = null,
-            val mode: ConnectionMode
+            override val mode: ConnectionMode
         ) : PublishResult()
     }
 
