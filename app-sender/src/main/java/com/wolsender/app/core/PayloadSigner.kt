@@ -1,13 +1,15 @@
 package com.wolsender.app.core
 
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * 与接收端 WoLRelay 的 PayloadVerifier 100% 协议兼容的签名与请求体构造器。
+ * 与接收端 WoLRelay 的 PayloadVerifier 100% 协议兼容的签名与请求体构造器：
+ * 同时服务于 EMQX 云端中转模式与公网直连模式（含域名 / IPv4 / IPv6 [ipv6]:port 处理）。
  */
 object PayloadSigner {
 
@@ -15,11 +17,19 @@ object PayloadSigner {
     const val DEFAULT_QOS = 1
     const val EMQX_HTTP_PORT = 8443
     const val EMQX_PUBLISH_PATH = "/api/v5/publish"
+    const val DIRECT_WAKE_PATH = "/wake"
 
     private const val NONCE_BYTE_LENGTH = 8
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
     private val PROTOCOL_PREFIX_REGEX = Regex("^https?://", RegexOption.IGNORE_CASE)
     private val secureRandom = SecureRandom()
+
+    data class SignedWakePayload(
+        val ts: Long,
+        val nonce: String,
+        val sig: String,
+        val jsonBody: String
+    )
 
     data class SignedPublishRequest(
         val ts: Long,
@@ -57,17 +67,14 @@ object PayloadSigner {
     }
 
     /**
-     * 构造双层 JSON 请求体（外层 EMQX Publish Body + 内层转义后的 wolPayload 字符串），retain 强制为 false。
+     * 构造标准唤醒 JSON 载荷（直连模式直接作为 POST /wake 请求体，EMQX 模式作为外层 payload 字符串）。
      */
-    fun buildSignedPublishRequest(
-        topic: String,
+    fun buildSignedWakePayload(
         hmacSecret: String,
         action: String = ACTION_WAKE,
         ts: Long = System.currentTimeMillis() / 1000L,
         nonce: String = generateNonce()
-    ): SignedPublishRequest {
-        val cleanTopic = topic.trim()
-        require(cleanTopic.isNotEmpty()) { "Topic 不能为空" }
+    ): SignedWakePayload {
         require(hmacSecret.isNotEmpty()) { "HMAC 密钥不能为空" }
         require(nonce.isNotBlank()) { "nonce 不能为空" }
 
@@ -78,37 +85,64 @@ object PayloadSigner {
             nonce = nonce
         )
 
-        val wolPayloadJson = JSONObject()
+        val jsonBody = JSONObject()
             .put("action", action)
             .put("ts", ts)
             .put("nonce", nonce)
             .put("sig", sig)
             .toString()
 
+        return SignedWakePayload(
+            ts = ts,
+            nonce = nonce,
+            sig = sig,
+            jsonBody = jsonBody
+        )
+    }
+
+    /**
+     * 构造 EMQX 双层 JSON 请求体（外层 EMQX Publish Body + 内层转义后的 wolPayload 字符串），retain 强制为 false。
+     */
+    fun buildSignedPublishRequest(
+        topic: String,
+        hmacSecret: String,
+        action: String = ACTION_WAKE,
+        ts: Long = System.currentTimeMillis() / 1000L,
+        nonce: String = generateNonce()
+    ): SignedPublishRequest {
+        val cleanTopic = topic.trim()
+        require(cleanTopic.isNotEmpty()) { "Topic 不能为空" }
+
+        val inner = buildSignedWakePayload(
+            hmacSecret = hmacSecret,
+            action = action,
+            ts = ts,
+            nonce = nonce
+        )
+
         val emqxBodyJson = JSONObject()
             .put("topic", cleanTopic)
             .put("qos", DEFAULT_QOS)
             .put("retain", false)
-            .put("payload", wolPayloadJson)
+            .put("payload", inner.jsonBody)
             .toString()
 
         return SignedPublishRequest(
-            ts = ts,
-            nonce = nonce,
-            sig = sig,
-            wolPayloadJson = wolPayloadJson,
+            ts = inner.ts,
+            nonce = inner.nonce,
+            sig = inner.sig,
+            wolPayloadJson = inner.jsonBody,
             emqxBodyJson = emqxBodyJson
         )
     }
 
     /**
-     * 清洗用户输入的 Broker 主机地址：剥离首尾空格、http(s)://、路径后缀及误填端口号。
+     * 清洗 EMQX Broker 主机地址：剥离首尾空格、http(s)://、路径后缀及误填端口号。
      */
     fun cleanBrokerHost(rawHost: String): String {
         var host = rawHost.trim()
         host = PROTOCOL_PREFIX_REGEX.replace(host, "")
         host = host.substringBefore("/")
-        // 若非带方括号的 IPv6 地址，则同时剥离误填的 :port（如 :8883 或 :8443）
         if (!host.startsWith("[")) {
             host = host.substringBefore(":")
         }
@@ -125,6 +159,67 @@ object PayloadSigner {
     fun buildPublishUrl(rawHost: String): String {
         val cleanHost = cleanBrokerHost(rawHost)
         return "https://$cleanHost:$EMQX_HTTP_PORT$EMQX_PUBLISH_PATH"
+    }
+
+    /**
+     * 清洗公网直连主机地址，兼容域名、IPv4 以及裸 IPv6 / 带方括号 IPv6：
+     * - 裸 IPv6（如 240e:1234::1）自动包裹为 [240e:1234::1]
+     * - 已带方括号 IPv6（如 [240e:1234::1]:19009）剥离误填端口并保留 [240e:1234::1]
+     * - 域名 / IPv4 剥离协议头、路径与误填端口
+     */
+    fun cleanDirectHost(rawHost: String): String {
+        var host = rawHost.trim()
+        host = PROTOCOL_PREFIX_REGEX.replace(host, "")
+        host = host.substringBefore("/").substringBefore("?").trim()
+
+        if (host.startsWith("[")) {
+            val closeIdx = host.indexOf(']')
+            require(closeIdx > 1) { "IPv6 地址格式无效: $rawHost" }
+            val inside = host.substring(1, closeIdx).substringBefore("%").trim()
+            require(inside.isNotEmpty() && inside.contains(":") && !inside.any { it.isWhitespace() }) {
+                "IPv6 地址格式无效: $rawHost"
+            }
+            return "[$inside]"
+        }
+
+        val colonCount = host.count { it == ':' }
+        if (colonCount > 1) {
+            val pureIpv6 = host.substringBefore("%").trim()
+            require(pureIpv6.isNotEmpty() && !pureIpv6.any { it.isWhitespace() }) {
+                "IPv6 地址格式无效: $rawHost"
+            }
+            return "[$pureIpv6]"
+        }
+
+        if (colonCount == 1) {
+            host = host.substringBefore(":")
+        }
+        host = host.trim()
+        require(host.isNotEmpty() && !host.any { it.isWhitespace() }) {
+            "直连地址无效: $rawHost"
+        }
+        return host
+    }
+
+    /**
+     * 拼接公网直连 URL：http(s)://<domain|ipv4|[ipv6]>:<port>/wake（可选附带 ?device=...）
+     */
+    fun buildDirectWakeUrl(
+        rawHost: String,
+        port: Int,
+        scheme: DirectScheme = DirectScheme.HTTP,
+        deviceName: String = ""
+    ): String {
+        require(port in 1..65535) { "直连端口必须在 1 ~ 65535 之间" }
+        val normalizedHost = cleanDirectHost(rawHost)
+        val baseUrl = "${scheme.value}://$normalizedHost:$port$DIRECT_WAKE_PATH"
+        val cleanDevice = deviceName.trim()
+        return if (cleanDevice.isEmpty()) {
+            baseUrl
+        } else {
+            val encoded = URLEncoder.encode(cleanDevice, StandardCharsets.UTF_8.name())
+            "$baseUrl?device=$encoded"
+        }
     }
 
     private fun toLowerHex(bytes: ByteArray): String {

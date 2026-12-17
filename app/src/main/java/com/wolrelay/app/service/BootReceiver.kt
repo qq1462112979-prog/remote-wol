@@ -20,7 +20,7 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         if (!config.isMinimumConfigValid()) {
-            LogBus.w("开机自启跳过：Host、Topic 或目标 MAC 未配置")
+            LogBus.w("开机自启跳过：尚未配置有效的 EMQX 或公网直连通道及受控设备")
             return
         }
 

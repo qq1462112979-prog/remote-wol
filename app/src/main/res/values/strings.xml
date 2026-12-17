@@ -1,30 +1,48 @@
 <resources>
     <string name="app_name">WoLRelay</string>
     <string name="notification_channel_name">WoL Relay 后台服务</string>
-    <string name="notification_channel_desc">保持 MQTTS 长连接并监听远程唤醒指令</string>
+    <string name="notification_channel_desc">保持 MQTTS 与公网直连监听并转发局域网唤醒包</string>
     <string name="notification_title">WoL Relay 运行中</string>
 
     <string name="status_service_label">服务状态</string>
-    <string name="status_mqtt_label">MQTT 状态</string>
+    <string name="status_mqtt_label">EMQX 状态</string>
+    <string name="status_direct_label">公网直连</string>
     <string name="status_service_running">运行中</string>
     <string name="status_service_stopped">已停止</string>
 
-    <string name="btn_save_and_start">保存并启动服务</string>
+    <string name="btn_save_and_start">保存全部并启动服务</string>
     <string name="btn_stop_service">停止服务</string>
     <string name="btn_test_wol">本地测试唤醒</string>
     <string name="btn_battery_opt">忽略电池优化</string>
     <string name="btn_clear_logs">清空</string>
 
-    <string name="section_config">中继配置</string>
+    <string name="section_devices">受控设备与加密配置（多设备预设）</string>
+    <string name="section_devices_sub_target">目标设备信息</string>
+    <string name="section_devices_sub_crypto">加密与订阅频道</string>
+    <string name="section_server_mqtt">服务端配置 · EMQX 云端中转</string>
+    <string name="section_server_direct">服务端配置 · 公网直连 HTTP 监听</string>
     <string name="section_logs">实时日志（最近 100 条）</string>
 
+    <string name="btn_add_device">新增设备</string>
+    <string name="btn_delete_device">删除</string>
+    <string name="btn_save_device">保存设备配置</string>
+    <string name="btn_save_mqtt">独立保存 EMQX 配置</string>
+    <string name="btn_save_direct">独立保存直连配置</string>
+
+    <string name="label_device_enabled">启用该设备监听</string>
+    <string name="hint_device_name">设备名称（如 书房台式机 / NAS）</string>
+    <string name="hint_target_mac">目标网卡 MAC（AA:BB:CC:DD:EE:FF）</string>
+    <string name="hint_topic">EMQX 订阅 Topic（如 wol/pc1/cmd）</string>
+    <string name="hint_hmac_secret">HMAC-SHA256 签名密钥（MQTT 与直连共用）</string>
+
+    <string name="label_mqtt_enabled">启用 EMQX 云端中转</string>
     <string name="hint_broker_host">Broker 主机（如 xxx.emqxsl.com）</string>
     <string name="hint_broker_port">端口（默认 8883，强制 TLS）</string>
     <string name="hint_username">MQTT 用户名</string>
     <string name="hint_password">MQTT 密码</string>
-    <string name="hint_topic">订阅 Topic（如 wol/random32/cmd）</string>
-    <string name="hint_hmac_secret">HMAC-SHA256 签名密钥</string>
-    <string name="hint_target_mac">目标 MAC（AA:BB:CC:DD:EE:FF）</string>
+
+    <string name="label_direct_enabled">启用公网直连 HTTP 监听</string>
+    <string name="hint_direct_port">直连监听端口（默认 19009）</string>
     <string name="label_auto_start">开机自动启动中继服务</string>
     <string name="logs_empty">暂无日志记录</string>
 </resources>

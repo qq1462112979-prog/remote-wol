@@ -28,18 +28,21 @@ import kotlin.coroutines.resumeWithException
 /**
  * 基于 Paho 纯 Java MqttAsyncClient 的出站 MQTTS 管理器：
  * - 强制 ssl:// + TLS 主机名校验 + MemoryPersistence + cleanSession = true + KeepAlive = 45s
+ * - 支持同时订阅多个已启用设备预设的 Topic，并复用共享的 PayloadVerifier 验签与防重放
  * - 自研协程指数退避重连（2s -> 5s -> 15s -> 30s -> 60s）
- * - 支持网络恢复事件立即重置退避并重连
  */
 class MqttManager(
     private val config: RelayConfig,
     private val clientId: String,
     private val scope: CoroutineScope,
     private val initialNetworkAvailable: Boolean,
+    private val deviceVerifiers: Map<String, PayloadVerifier>,
     private val onStateChanged: (LogBus.ConnectionState) -> Unit,
-    private val onWakeTriggered: suspend (ts: Long, nonce: String) -> Unit
+    private val onWakeTriggered: suspend (device: DevicePreset, ts: Long, nonce: String) -> Unit
 ) {
-    private val verifier = PayloadVerifier(config.hmacSecret)
+    private val mqttDevices: List<DevicePreset> = config.enabledDevices()
+        .filter { it.topic.isNotBlank() && it.hmacSecret.isNotBlank() }
+
     private val running = AtomicBoolean(false)
     private val networkAvailable = AtomicBoolean(initialNetworkAvailable)
 
@@ -66,7 +69,7 @@ class MqttManager(
         val wasDown = !networkAvailable.getAndSet(true)
         if (!running.get()) return
         if (wasDown) {
-            LogBus.i("检测到网络恢复，重置退避计时并立即重连")
+            LogBus.i("[MQTT] 检测到网络恢复，重置退避计时并立即重连")
         }
         val client = currentClient
         if (client == null || !client.isConnected) {
@@ -78,7 +81,7 @@ class MqttManager(
         val wasUp = networkAvailable.getAndSet(false)
         if (!running.get()) return
         if (wasUp) {
-            LogBus.w("当前无可用网络连接，等待网络恢复...")
+            LogBus.w("[MQTT] 当前无可用网络连接，等待网络恢复...")
             onStateChanged(LogBus.ConnectionState.NETWORK_UNAVAILABLE)
             activeDisconnectSignal?.complete(IllegalStateException("网络已断开"))
         }
@@ -103,7 +106,6 @@ class MqttManager(
         while (running.get() && scope.isActive) {
             if (!networkAvailable.get()) {
                 onStateChanged(LogBus.ConnectionState.NETWORK_UNAVAILABLE)
-                // 挂起直到网络恢复信号到达
                 val received = reconnectSignals.receiveCatching().getOrNull() ?: break
                 if (received) {
                     backoffIndex = 0
@@ -123,20 +125,20 @@ class MqttManager(
                 connectAndSubscribe(disconnectDeferred)
                 backoffIndex = 0
                 onStateChanged(LogBus.ConnectionState.CONNECTED)
-                LogBus.i("MQTTS 已连接并订阅: ${config.topic.trim()} (QoS 1)")
+                val topicsSummary = mqttDevices.map { it.topic.trim() }.distinct().joinToString()
+                LogBus.i("[MQTT] 已连接并订阅 ${mqttDevices.size} 个设备频道: $topicsSummary (QoS 1)")
 
-                // 保持当前会话直到发生断线或主动停止
                 val cause = disconnectDeferred.await()
                 if (!running.get()) break
 
                 if (!networkAvailable.get()) {
-                    LogBus.w("连接因网络断开而终止")
+                    LogBus.w("[MQTT] 连接因网络断开而终止")
                     continue
                 }
-                LogBus.w("MQTT 连接断开: ${cause?.message ?: "未知原因"}")
+                LogBus.w("[MQTT] 连接断开: ${cause?.message ?: "未知原因"}")
             } catch (e: Exception) {
                 if (!running.get()) break
-                LogBus.e("MQTT 连接或订阅失败", e)
+                LogBus.e("[MQTT] 连接或订阅失败", e)
             } finally {
                 activeDisconnectSignal = null
                 closeClientQuietly(currentClient)
@@ -152,9 +154,8 @@ class MqttManager(
             val delayMs = BACKOFF_DELAYS_MS[backoffIndex]
             backoffIndex = (backoffIndex + 1).coerceAtMost(BACKOFF_DELAYS_MS.lastIndex)
             onStateChanged(LogBus.ConnectionState.RECONNECTING)
-            LogBus.i("将在 ${delayMs / 1000} 秒后尝试重连...")
+            LogBus.i("[MQTT] 将在 ${delayMs / 1000} 秒后尝试重连...")
 
-            // 在退避等待期间，如收到网络恢复事件则立刻唤醒并重置退避
             val resetRequested = withTimeoutOrNull(delayMs) {
                 reconnectSignals.receiveCatching().getOrNull()
             }
@@ -165,9 +166,12 @@ class MqttManager(
     }
 
     private suspend fun connectAndSubscribe(disconnectSignal: CompletableDeferred<Throwable?>) {
+        val topics = mqttDevices.map { it.topic.trim() }.distinct()
+        require(topics.isNotEmpty()) { "没有可订阅的设备 Topic" }
+
         val host = config.brokerHost.trim()
         val serverUri = "ssl://$host:${config.brokerPort}"
-        LogBus.i("正在连接 $serverUri (clientId=$clientId)...")
+        LogBus.i("[MQTT] 正在连接 $serverUri (clientId=$clientId)...")
 
         val client = MqttAsyncClient(serverUri, clientId, MemoryPersistence())
         currentClient = client
@@ -182,7 +186,7 @@ class MqttManager(
             }
 
             override fun deliveryComplete(token: IMqttDeliveryToken?) {
-                // 本应用仅订阅，不发布 MQTT 消息
+                // 接收端仅订阅
             }
         })
 
@@ -200,40 +204,65 @@ class MqttManager(
         }
 
         awaitToken { listener -> client.connect(options, null, listener) }
-        awaitToken { listener -> client.subscribe(config.topic.trim(), SUBSCRIBE_QOS, null, listener) }
+        val topicArray = topics.toTypedArray()
+        val qosArray = IntArray(topicArray.size) { SUBSCRIBE_QOS }
+        awaitToken { listener -> client.subscribe(topicArray, qosArray, null, listener) }
     }
 
     private fun handleIncomingMessage(topic: String?, message: MqttMessage?) {
         if (message == null) return
 
         if (message.isRetained) {
-            LogBus.w("安全拦截：丢弃 Retained 保留消息 (topic=${topic.orEmpty()})")
+            LogBus.w("[MQTT] 安全拦截：丢弃 Retained 保留消息 (topic=${topic.orEmpty()})")
+            return
+        }
+
+        val incomingTopic = topic.orEmpty().trim()
+        val candidates = mqttDevices.filter { it.topic.trim() == incomingTopic }
+        if (candidates.isEmpty()) {
+            LogBus.w("[MQTT] 收到未匹配到设备的消息 (topic=$incomingTopic)，已忽略")
             return
         }
 
         val payload = String(message.payload, StandardCharsets.UTF_8)
-        when (val result = verifier.verify(payload)) {
-            is VerifyResult.Valid -> {
-                LogBus.i("验签通过 (ts=${result.ts}, nonce=${result.nonce})，准备发送 WoL 魔术包")
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        onWakeTriggered(result.ts, result.nonce)
-                    } catch (e: Exception) {
-                        LogBus.e("触发 WoL 发包异常", e)
+        var lastFailure: VerifyResult? = null
+
+        for (device in candidates) {
+            val verifier = deviceVerifiers[device.id] ?: continue
+            when (val result = verifier.verify(payload)) {
+                is VerifyResult.Valid -> {
+                    LogBus.i("[MQTT][${device.name}] 验签通过 (ts=${result.ts}, nonce=${result.nonce})，准备发送 WoL")
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            onWakeTriggered(device, result.ts, result.nonce)
+                        } catch (e: Exception) {
+                            LogBus.e("[MQTT][${device.name}] 触发 WoL 发包异常", e)
+                        }
                     }
+                    return
+                }
+
+                else -> {
+                    lastFailure = result
                 }
             }
+        }
+
+        when (val failure = lastFailure) {
             is VerifyResult.Expired -> {
-                LogBus.w("安全拦截：时间戳超出允许窗口 (偏差 ${result.diffSeconds} 秒)")
+                LogBus.w("[MQTT] 安全拦截：时间戳超出允许窗口 (偏差 ${failure.diffSeconds} 秒)")
             }
             is VerifyResult.Replayed -> {
-                LogBus.w("安全拦截：检测到重放攻击，已拒绝 (sig=${result.sig.take(12)}...)")
+                LogBus.w("[MQTT] 安全拦截：检测到重放攻击，已拒绝 (sig=${failure.sig.take(12)}...)")
             }
             is VerifyResult.InvalidSignature -> {
-                LogBus.w("安全拦截：${result.reason}")
+                LogBus.w("[MQTT] 安全拦截：${failure.reason}")
             }
             is VerifyResult.InvalidFormat -> {
-                LogBus.w("消息格式非法，已丢弃：${result.reason}")
+                LogBus.w("[MQTT] 消息格式非法，已丢弃：${failure.reason}")
+            }
+            else -> {
+                LogBus.w("[MQTT] 消息校验未通过，已丢弃")
             }
         }
     }

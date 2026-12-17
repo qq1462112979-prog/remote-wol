@@ -12,10 +12,18 @@ object LogBus {
 
     enum class ConnectionState(val displayName: String) {
         STOPPED("已停止"),
+        DISABLED("未启用"),
         CONNECTING("连接中..."),
         CONNECTED("已连接"),
         RECONNECTING("重连中..."),
         NETWORK_UNAVAILABLE("网络断开")
+    }
+
+    enum class DirectServerState(val displayName: String) {
+        STOPPED("未启动"),
+        DISABLED("未启用"),
+        LISTENING("监听中"),
+        ERROR("启动失败")
     }
 
     private const val TAG = "WoLRelay"
@@ -33,12 +41,23 @@ object LogBus {
     private val _connectionState = MutableStateFlow(ConnectionState.STOPPED)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    private val _directServerState = MutableStateFlow(DirectServerState.STOPPED)
+    val directServerState: StateFlow<DirectServerState> = _directServerState.asStateFlow()
+
+    private val _directListenPort = MutableStateFlow<Int?>(null)
+    val directListenPort: StateFlow<Int?> = _directListenPort.asStateFlow()
+
     fun setServiceRunning(running: Boolean) {
         _serviceRunning.value = running
     }
 
     fun setConnectionState(state: ConnectionState) {
         _connectionState.value = state
+    }
+
+    fun setDirectServerState(state: DirectServerState, port: Int? = null) {
+        _directServerState.value = state
+        _directListenPort.value = if (state == DirectServerState.LISTENING) port else null
     }
 
     fun i(message: String) {

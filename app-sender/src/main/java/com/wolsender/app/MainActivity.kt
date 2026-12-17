@@ -4,15 +4,19 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.wolsender.app.core.ConnectionMode
 import com.wolsender.app.core.EmqxPublishClient
 import com.wolsender.app.core.PayloadSigner
 import com.wolsender.app.core.SenderConfig
 import com.wolsender.app.core.SenderConfigManager
 import com.wolsender.app.databinding.ActivityMainBinding
+import com.wolsender.app.widget.WakeWidgetProvider
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -22,6 +26,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var configManager: SenderConfigManager
+
+    private var presets: List<SenderConfig> = emptyList()
+    private var suppressSpinner = false
     private var isSending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,12 +39,12 @@ class MainActivity : AppCompatActivity() {
         configManager = SenderConfigManager(this)
         setupToolbar()
         setupActions()
-        refreshConfigSummary()
+        refreshPresetUi()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshConfigSummary()
+        refreshPresetUi()
     }
 
     private fun setupToolbar() {
@@ -52,6 +59,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
+        binding.spinnerPresets.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressSpinner) return
+                val selected = presets.getOrNull(position) ?: return
+                configManager.selectActivePreset(selected.id)
+                renderActiveSummary(selected)
+                WakeWidgetProvider.updateAllWidgets(this@MainActivity)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
         binding.tvConfigSummary.setOnClickListener {
             openSettings()
         }
@@ -69,7 +88,7 @@ class MainActivity : AppCompatActivity() {
             if (config.confirmBeforeSend) {
                 MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.dialog_confirm_title)
-                    .setMessage(R.string.dialog_confirm_message)
+                    .setMessage("确认通过「${config.mode.displayName}」唤醒「${config.name}」？")
                     .setNegativeButton(R.string.dialog_confirm_negative, null)
                     .setPositiveButton(R.string.dialog_confirm_positive) { _, _ ->
                         triggerWake(config)
@@ -81,23 +100,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshConfigSummary() {
-        val config = configManager.load()
+    private fun refreshPresetUi() {
+        val store = configManager.loadStore()
+        presets = store.presets
+        val labels = presets.map { it.name }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+
+        suppressSpinner = true
+        binding.spinnerPresets.adapter = adapter
+        val activeIdx = presets.indexOfFirst { it.id == store.activePresetId }.coerceAtLeast(0)
+        binding.spinnerPresets.setSelection(activeIdx)
+        suppressSpinner = false
+
+        renderActiveSummary(store.activePreset)
+    }
+
+    private fun renderActiveSummary(config: SenderConfig) {
+        binding.tvModeBadge.text = config.mode.displayName
+        when (config.mode) {
+            ConnectionMode.EMQX -> {
+                binding.tvModeBadge.setTextColor(Color.parseColor("#1565C0"))
+                binding.tvModeBadge.setBackgroundColor(Color.parseColor("#E3F2FD"))
+            }
+
+            ConnectionMode.DIRECT -> {
+                binding.tvModeBadge.setTextColor(Color.parseColor("#00695C"))
+                binding.tvModeBadge.setBackgroundColor(Color.parseColor("#E0F2F1"))
+            }
+        }
+
         if (!config.isComplete()) {
             binding.tvConfigSummary.text = getString(R.string.config_not_ready)
             return
         }
-        val cleanHost = try {
-            PayloadSigner.cleanBrokerHost(config.brokerHost)
-        } catch (_: IllegalArgumentException) {
-            config.brokerHost
+
+        binding.tvConfigSummary.text = when (config.mode) {
+            ConnectionMode.EMQX -> {
+                val host = try {
+                    PayloadSigner.cleanBrokerHost(config.brokerHost)
+                } catch (_: IllegalArgumentException) {
+                    config.brokerHost
+                }
+                "服务器：$host\nTopic：${config.topic}"
+            }
+
+            ConnectionMode.DIRECT -> {
+                val url = try {
+                    PayloadSigner.buildDirectWakeUrl(
+                        rawHost = config.directHost,
+                        port = config.directPort,
+                        scheme = config.directScheme,
+                        deviceName = config.directDeviceName
+                    )
+                } catch (_: IllegalArgumentException) {
+                    "${config.directScheme.value}://${config.directHost}:${config.directPort}/wake"
+                }
+                "直连目标：$url"
+            }
         }
-        binding.tvConfigSummary.text = "目标服务器：$cleanHost\nTopic：${config.topic}"
     }
 
     private fun triggerWake(config: SenderConfig) {
         setSendingState(true)
-        binding.tvStatusTime.text = "操作时间：${currentTimeString()}"
+        binding.tvStatusTime.text = "操作时间：${currentTimeString()}（${config.name} · ${config.mode.displayName}）"
         binding.tvStatusMessage.text = getString(R.string.status_sending)
         binding.tvStatusMessage.setTextColor(Color.parseColor("#EF6C00"))
         binding.tvStatusDetail.visibility = View.GONE
@@ -105,7 +172,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val result = EmqxPublishClient.sendWakeCommand(config)
             setSendingState(false)
-            renderResult(result)
+            renderResult(config, result)
         }
     }
 
@@ -119,8 +186,8 @@ class MainActivity : AppCompatActivity() {
         binding.progressSending.visibility = if (sending) View.VISIBLE else View.GONE
     }
 
-    private fun renderResult(result: EmqxPublishClient.PublishResult) {
-        binding.tvStatusTime.text = "最近执行：${currentTimeString()}"
+    private fun renderResult(config: SenderConfig, result: EmqxPublishClient.PublishResult) {
+        binding.tvStatusTime.text = "最近执行：${currentTimeString()}（${config.name} · ${result.mode.displayName}）"
         when (result) {
             is EmqxPublishClient.PublishResult.Success -> {
                 binding.tvStatusMessage.text = "✅ ${result.friendlyMessage}"
