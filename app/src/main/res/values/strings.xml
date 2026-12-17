@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">WoLRelay</string>
+    <string name="notification_channel_name">WoL Relay 后台服务</string>
+    <string name="notification_channel_desc">保持 MQTTS 长连接并监听远程唤醒指令</string>
+    <string name="notification_title">WoL Relay 运行中</string>
+
+    <string name="status_service_label">服务状态</string>
+    <string name="status_mqtt_label">MQTT 状态</string>
+    <string name="status_service_running">运行中</string>
+    <string name="status_service_stopped">已停止</string>
+
+    <string name="btn_save_and_start">保存并启动服务</string>
+    <string name="btn_stop_service">停止服务</string>
+    <string name="btn_test_wol">本地测试唤醒</string>
+    <string name="btn_battery_opt">忽略电池优化</string>
+    <string name="btn_clear_logs">清空</string>
+
+    <string name="section_config">中继配置</string>
+    <string name="section_logs">实时日志（最近 100 条）</string>
+
+    <string name="hint_broker_host">Broker 主机（如 xxx.emqxsl.com）</string>
+    <string name="hint_broker_port">端口（默认 8883，强制 TLS）</string>
+    <string name="hint_username">MQTT 用户名</string>
+    <string name="hint_password">MQTT 密码</string>
+    <string name="hint_topic">订阅 Topic（如 wol/random32/cmd）</string>
+    <string name="hint_hmac_secret">HMAC-SHA256 签名密钥</string>
+    <string name="hint_target_mac">目标 MAC（AA:BB:CC:DD:EE:FF）</string>
+    <string name="label_auto_start">开机自动启动中继服务</string>
+    <string name="logs_empty">暂无日志记录</string>
+</resources>
