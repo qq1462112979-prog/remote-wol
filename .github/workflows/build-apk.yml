@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build Debug APKs
 
 on:
   push:
@@ -25,15 +25,22 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Run unit tests
-        run: gradle testDebugUnitTest --stacktrace
+      - name: Run unit tests (Receiver & Sender)
+        run: gradle :app:testDebugUnitTest :app-sender:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build Debug APKs (Receiver & Sender)
+        run: gradle :app:assembleDebug :app-sender:assembleDebug --stacktrace
 
-      - name: Upload Debug APK
+      - name: Upload WoLRelay Receiver APK
         uses: actions/upload-artifact@v4
         with:
-          name: wolrelay-debug-apk
+          name: WoLRelay-receiver-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload WoLSender Sender APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WoLSender-sender-apk
+          path: app-sender/build/outputs/apk/debug/app-sender-debug.apk
           if-no-files-found: error

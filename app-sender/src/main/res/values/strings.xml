@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">WoLSender</string>
+    <string name="title_settings">配置与密钥</string>
+    <string name="action_settings">设置</string>
+
+    <string name="btn_wake_computer">一键唤醒电脑</string>
+    <string name="btn_sending">发送中...</string>
+    <string name="btn_save_config">保存配置</string>
+
+    <string name="status_idle_title">等待操作</string>
+    <string name="status_idle_message">点击上方按钮向家庭常开设备发送远程开机指令</string>
+    <string name="status_sending">正在连接 EMQX 发送签名指令...</string>
+
+    <string name="config_not_ready">尚未完成配置，点击右上角设置填写 EMQX 与密钥</string>
+    <string name="toast_config_incomplete">请先完成服务器与密钥配置</string>
+    <string name="toast_config_saved">配置已保存</string>
+
+    <string name="dialog_confirm_title">确认唤醒</string>
+    <string name="dialog_confirm_message">确认发送远程开机指令？</string>
+    <string name="dialog_confirm_positive">确认唤醒</string>
+    <string name="dialog_confirm_negative">取消</string>
+
+    <string name="hint_broker_host">EMQX 服务器地址（如 xxx.emqxsl.com）</string>
+    <string name="hint_app_id">EMQX API AppID</string>
+    <string name="hint_app_secret">EMQX API AppSecret</string>
+    <string name="hint_topic">专属暗号 Topic（如 wol/xxxx/cmd）</string>
+    <string name="hint_hmac_secret">本地 HMAC-SHA256 签名密钥</string>
+    <string name="label_confirm_before_send">发送前弹出二次确认（防误触）</string>
+    <string name="helper_broker_host">自动清理 https://、路径及空格，固定使用 HTTPS 8443 端口</string>
+</resources>

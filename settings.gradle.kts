@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "WoLRelay"
 include(":app")
+include(":app-sender")
